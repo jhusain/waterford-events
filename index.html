@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Calendar Planner</title>
+<meta name="claude:search" content="Month calendar planner. Paste a calendar's HTML table, choose the month and year, tick the events you want, then show a copyable summary or download one ICS file for Google Calendar. Remembers your month and selections.">
+<style>
+:root{--bg:#f5f5f5;--fg:#1a1a1a;--card:#fff;--bd:#d1d5db;--mu:#6b7280;--sel:#fef3c7;--selfg:#78350f}
+@media(prefers-color-scheme:dark){:root{--bg:#1c1c1e;--fg:#eee;--card:#2a2a2d;--bd:#444;--mu:#9ca3af;--sel:#5a4310;--selfg:#fde68a}}
+*{box-sizing:border-box}
+body{margin:0;padding:1rem;padding-top:calc(1rem + env(safe-area-inset-top,0px));padding-bottom:calc(1rem + env(safe-area-inset-bottom,0px));font:14px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+h1{font-size:1.2rem;margin:0 0 .75rem}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:.75rem}
+button{height:34px;padding:0 12px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer;font:inherit}
+button:hover{opacity:.8}.go{background:#dcfce7;color:#15803d;border-color:#86efac}
+#cnt,#msg{color:var(--mu)}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.dow{font-weight:600;text-align:center;color:var(--mu);padding:4px}
+.cell{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:4px;min-height:60px}
+.cell.empty{background:none;border:0}
+.dh{font-weight:600;font-size:12px;color:var(--mu);display:flex;justify-content:space-between;margin-bottom:2px}
+.dh label{font-weight:400;cursor:pointer}
+.ev{display:flex;gap:4px;align-items:flex-start;padding:2px 3px;border-radius:5px;font-size:12px;line-height:1.3;cursor:pointer}
+.ev:hover{background:var(--bd)}.ev.s{background:var(--sel);color:var(--selfg)}
+.ev input{margin:2px 0 0;flex-shrink:0;accent-color:#d97706}.t{color:var(--mu);white-space:nowrap}.ev.s .t{color:inherit}
+#out{display:none;width:100%;height:220px;margin-top:.75rem;font:12px ui-monospace,monospace;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg)}
+.wd{display:none}
+dialog{width:min(560px,94vw);border:1px solid var(--bd);border-radius:12px;background:var(--card);color:var(--fg);padding:1rem}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog h2{margin:0 0 .75rem;font-size:1.1rem}
+.row{display:flex;gap:10px;margin-bottom:.6rem;flex-wrap:wrap}
+dialog label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mu)}
+dialog select,dialog input,dialog textarea{font:14px system-ui,sans-serif;padding:6px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg)}
+dialog textarea{width:100%;height:170px;font:12px ui-monospace,monospace}
+#err{color:#dc2626;min-height:1.2em;margin:.4rem 0}
+.acts{display:flex;gap:8px;justify-content:flex-end}
+@media(max-width:900px){.cal{display:block}.dow,.cell.empty{display:none}.cell{margin-bottom:6px}.wd{display:inline}}
+</style></head><body>
+<h1 id="ttl">Calendar Planner</h1>
+<div class="bar">
+<button class="go" onclick="summary()">Summary</button>
+<button onclick="copyIt()">Copy</button>
+<button class="go" onclick="ics()">Download .ics</button>
+<button onclick="S.sel.clear();save();draw()">Clear all</button>
+<button onclick="openDlg(false)">Load New Month</button>
+<claude-share></claude-share>
+<span id="cnt"></span><span id="msg"></span></div>
+<div class="cal" id="cal"></div>
+<textarea id="out" readonly></textarea>
+
+<dialog id="dlg">
+<h2>Load a month</h2>
+<div class="row">
+<label>Month<select id="mo"></select></label>
+<label>Year<input id="yr" type="number" min="2000" max="2100" style="width:90px"></label>
+</div>
+<label>Paste the calendar's HTML table<textarea id="src" placeholder="&lt;table&gt;…&lt;/table&gt;" spellcheck="false"></textarea></label>
+<div id="err"></div>
+<div class="acts"><button id="cancel" onclick="$('dlg').close()">Cancel</button><button class="go" id="go" onclick="load()">Load</button></div>
+</dialog>
+
+<script>
+const K='cal_planner_v1',MN=['January','February','March','April','May','June','July','August','September','October','November','December'],DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const $=id=>document.getElementById(id),p=n=>String(n).padStart(2,'0');
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=t=>{const h=Math.floor(t/60);return (h%12||12)+':'+p(t%60)+(h<12?'AM':'PM')};
+
+// Names: location aliases, then trailing capital letters move to the front ("Movie Night SL" -> "SL - Movie Night")
+const ALIAS=[[/ Birches Dining Room$/,' B']];
+function nm(s){ALIAS.forEach(([r,v])=>s=s.replace(r,v));const m=s.match(/^(.*\S)\s+([A-Z]+)$/);return m?m[2]+' - '+m[1]:s}
+
+let S=null;
+try{S=JSON.parse(localStorage.getItem(K));if(S&&S.E)S.sel=new Set(S.sel||[]);else S=null}catch(e){S=null}
+const save=()=>{try{localStorage.setItem(K,JSON.stringify({m:S.m,y:S.y,E:S.E,sel:[...S.sel]}))}catch(e){}};
+
+// Parse a FullCalendar-style table (week rows, rowspans) for the chosen month
+function parse(txt,m,y){
+  const doc=new DOMParser().parseFromString(txt,'text/html'),weeks=doc.querySelectorAll('.fc-week');
+  if(!weeks.length)throw 'No calendar rows found. Paste the whole table HTML (rows with class "fc-week").';
+  const pre=y+'-'+p(m+1),out=[],seen=new Set();
+  weeks.forEach(w=>{
+    const dates=[...w.querySelectorAll('.fc-content-skeleton thead td')].map(td=>td.getAttribute('data-date')),
+      tb=w.querySelector('.fc-content-skeleton tbody');
+    if(!tb)return;
+    const busy=Array(dates.length).fill(0);
+    for(const row of tb.rows){
+      const occ=busy.map(b=>b>0);let c=0;
+      for(const td of row.cells){
+        while(c<occ.length&&occ[c])c++;
+        const cs=td.colSpan||1,rs=td.rowSpan||1;
+        td.querySelectorAll('a.fc-event').forEach(a=>{
+          const t=(a.querySelector('.fc-title')||a).textContent.replace(/\s+/g,' ').trim(),
+            mt=t.match(/^(\d{1,2}):(\d\d) ?([AP]M) (.+)$/i);
+          if(!mt)return;                       // skip untimed banners (holidays etc.)
+          const id=a.getAttribute('data-event-id');
+          for(let k=0;k<cs;k++){
+            const d=dates[c+k];if(!d||!d.startsWith(pre))continue;
+            const key=id&&id+'|'+d;if(key){if(seen.has(key))continue;seen.add(key)}
+            out.push({d,t:(mt[1]%12+(/p/i.test(mt[3])?12:0))*60+ +mt[2],n:nm(mt[4])});
+          }
+        });
+        for(let k=0;k<cs;k++)busy[c+k]=rs;
+        c+=cs;
+      }
+      for(let i=0;i<busy.length;i++)if(busy[i]>0)busy[i]--;
+    }
+  });
+  return out.sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:a.t-b.t);
+}
+
+function openDlg(first){
+  const n=new Date();let m=n.getMonth(),y=n.getFullYear();
+  if(n.getDate()>=16){m++;if(m>11){m=0;y++}}   // nearest month, rounding up
+  $('mo').value=m;$('yr').value=y;$('src').value='';$('err').textContent='';
+  $('cancel').style.display=first?'none':'';
+  $('dlg').showModal();
+}
+function load(){
+  const m=+$('mo').value,y=+$('yr').value;
+  try{
+    if(!y)throw 'Enter a year.';
+    if(!$('src').value.trim())throw 'Paste the calendar table HTML.';
+    const E=parse($('src').value,m,y);
+    if(!E.length)throw 'No timed events found for '+MN[m]+' '+y+' in that table. Check the month and year.';
+    S={m,y,E,sel:new Set()};save();$('dlg').close();$('out').style.display='none';draw();
+  }catch(e){$('err').textContent=e.message||e}
+}
+
+function draw(){
+  $('ttl').textContent=MN[S.m]+' '+S.y;
+  const off=new Date(S.y,S.m,1).getDay(),n=new Date(S.y,S.m+1,0).getDate();
+  let h=DN.map(d=>`<div class="dow">${d}</div>`).join('')+'<div class="cell empty"></div>'.repeat(off);
+  for(let d=1;d<=n;d++){
+    const ds=S.y+'-'+p(S.m+1)+'-'+p(d),ev=S.E.map((e,i)=>({...e,i})).filter(e=>e.d===ds),all=ev.length&&ev.every(e=>S.sel.has(e.i));
+    h+=`<div class="cell"><div class="dh"><span><span class="wd">${DN[(off+d-1)%7]}, ${MN[S.m].slice(0,3)} </span>${d}</span>${ev.length?`<label><input type="checkbox" ${all?'checked':''} onchange="day('${ds}',this.checked)"> all</label>`:''}</div>`+
+    ev.map(e=>`<label class="ev ${S.sel.has(e.i)?'s':''}"><input type="checkbox" ${S.sel.has(e.i)?'checked':''} onchange="tog(${e.i})"><span><span class="t">${fmt(e.t)}</span> ${esc(e.n)}</span></label>`).join('')+'</div>';
+  }
+  $('cal').innerHTML=h;
+  $('cnt').textContent=S.sel.size+' of '+S.E.length+' selected';$('msg').textContent='';
+  if($('out').style.display=='block')$('out').value=lines();
+}
+const tog=i=>{S.sel.has(i)?S.sel.delete(i):S.sel.add(i);save();draw()};
+const day=(d,c)=>{S.E.forEach((e,i)=>{if(e.d===d)c?S.sel.add(i):S.sel.delete(i)});save();draw()};
+const chosen=()=>S.E.filter((e,i)=>S.sel.has(i));
+const lines=()=>chosen().map((e,i)=>`${i+1}. ${e.d} ${fmt(e.t)}: ${e.n}`).join('\n')||'(no events selected)';
+function summary(){const o=$('out');o.style.display='block';o.value=lines();o.focus();o.select()}
+function copyIt(){summary();document.execCommand('copy')}
+
+async function ics(){
+  if(!S.sel.size){$('msg').textContent=' Select at least one event first.';return}
+  const f=(d,t)=>{const[Y,M,D]=d.split('-').map(Number),x=new Date(Date.UTC(Y,M-1,D,0,t));
+    return x.getUTCFullYear()+p(x.getUTCMonth()+1)+p(x.getUTCDate())+'T'+p(x.getUTCHours())+p(x.getUTCMinutes())+'00'},
+    x=s=>s.replace(/[\\;,]/g,'\\$&'),stamp=new Date().toISOString().replace(/[-:]|\.\d+/g,'');
+  const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Calendar Planner//EN','CALSCALE:GREGORIAN',
+  'BEGIN:VTIMEZONE','TZID:America/Toronto',
+  'BEGIN:DAYLIGHT','TZOFFSETFROM:-0500','TZOFFSETTO:-0400','TZNAME:EDT','DTSTART:19700308T020000','RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU','END:DAYLIGHT',
+  'BEGIN:STANDARD','TZOFFSETFROM:-0400','TZOFFSETTO:-0500','TZNAME:EST','DTSTART:19701101T020000','RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU','END:STANDARD','END:VTIMEZONE'];
+  S.E.forEach((e,i)=>{if(!S.sel.has(i))return;
+    L.push('BEGIN:VEVENT',`UID:${S.y}${p(S.m+1)}-${i}@calendar-planner`,'DTSTAMP:'+stamp,
+      `DTSTART;TZID=America/Toronto:${f(e.d,e.t)}`,`DTEND;TZID=America/Toronto:${f(e.d,e.t+60)}`,'SUMMARY:'+x(e.n),'END:VEVENT')});
+  L.push('END:VCALENDAR');
+  const name=`calendar_${S.y}-${p(S.m+1)}.ics`,data=L.join('\r\n');
+  let dl=null;try{dl=window.claude&&await claude.use('downloads')}catch(e){}
+  if(dl){try{await dl.save({filename:name,data})}catch(e){}}
+  else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'text/calendar'}));a.download=name;a.click()}
+}
+
+$('mo').innerHTML=MN.map((m,i)=>`<option value="${i}">${m}</option>`).join('');
+$('dlg').addEventListener('cancel',e=>{if(!S)e.preventDefault()});
+S?draw():openDlg(true);
+</script></body></html>
